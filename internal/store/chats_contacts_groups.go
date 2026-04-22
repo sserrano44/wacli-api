@@ -206,6 +206,21 @@ func (d *DB) ReplaceGroupParticipants(groupJID string, participants []GroupParti
 	return tx.Commit()
 }
 
+func (d *DB) GetGroup(jid string) (Group, error) {
+	row := d.sql.QueryRow(
+		`SELECT jid, COALESCE(name,''), COALESCE(owner_jid,''), COALESCE(created_ts,0), updated_at FROM groups WHERE jid = ?`,
+		jid,
+	)
+	var g Group
+	var created, updated int64
+	if err := row.Scan(&g.JID, &g.Name, &g.OwnerJID, &created, &updated); err != nil {
+		return Group{}, err
+	}
+	g.CreatedAt = fromUnix(created)
+	g.UpdatedAt = fromUnix(updated)
+	return g, nil
+}
+
 func (d *DB) ListGroups(query string, limit int) ([]Group, error) {
 	if limit <= 0 {
 		limit = 50

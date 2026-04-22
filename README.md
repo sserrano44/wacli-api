@@ -73,6 +73,34 @@ pnpm wacli groups list
 pnpm wacli groups rename --jid 123456789@g.us --name "New name"
 ```
 
+## API server
+
+`wacli` can expose its functionality over HTTP so external agents (e.g.
+OpenClaw) can read messages, search contacts, and send messages without
+running inside the same process. Auth is bearer-only via scoped API
+keys, managed from the CLI.
+
+```bash
+# 1. Authenticate (one-time)
+wacli auth
+
+# 2. Create a scoped key — plaintext is printed exactly once
+wacli api-keys create --name openclaw --scopes 'read:*'
+# → wacli_8kF3zN...
+
+# 3. Start the server (binds to 127.0.0.1:8080 by default)
+wacli serve
+
+# 4. Call it
+curl -H "Authorization: Bearer wacli_8kF3zN..." \
+  http://127.0.0.1:8080/v1/me
+```
+
+See [`docs/api.md`](docs/api.md) for the full endpoint reference, scope
+table, and deployment notes, and
+[`docs/openclaw-integration.md`](docs/openclaw-integration.md) for a
+minimal end-to-end example.
+
 ## Prior Art / Credit
 
 This project is heavily inspired by (and learns from) the excellent `whatsapp-cli` by Vicente Reig:

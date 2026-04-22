@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 	"github.com/steipete/wacli/internal/out"
@@ -34,19 +36,22 @@ func newSendFileCmd(flags *rootFlags) *cobra.Command {
 			}
 			defer closeApp(a, lk)
 
-			if err := a.EnsureAuthed(); err != nil {
-				return err
-			}
-			if err := a.Connect(ctx, false, nil); err != nil {
-				return err
-			}
-
 			toJID, err := wa.ParseUserOrJID(to)
 			if err != nil {
 				return err
 			}
 
-			msgID, meta, err := sendFile(ctx, a, toJID, filePath, filename, caption, mimeOverride)
+			data, err := os.ReadFile(filePath)
+			if err != nil {
+				return err
+			}
+
+			displayName := strings.TrimSpace(filename)
+			if displayName == "" {
+				displayName = filepath.Base(filePath)
+			}
+
+			res, err := a.SendFile(ctx, toJID, data, displayName, caption, mimeOverride)
 			if err != nil {
 				return err
 			}
@@ -54,12 +59,12 @@ func newSendFileCmd(flags *rootFlags) *cobra.Command {
 			if flags.asJSON {
 				return out.WriteJSON(os.Stdout, map[string]any{
 					"sent": true,
-					"to":   toJID.String(),
-					"id":   msgID,
-					"file": meta,
+					"to":   res.Chat.String(),
+					"id":   res.MessageID,
+					"file": res.MediaMeta,
 				})
 			}
-			fmt.Fprintf(os.Stdout, "Sent %s to %s (id %s)\n", meta["name"], toJID.String(), msgID)
+			fmt.Fprintf(os.Stdout, "Sent %s to %s (id %s)\n", res.MediaMeta["name"], res.Chat.String(), res.MessageID)
 			return nil
 		},
 	}

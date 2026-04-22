@@ -18,6 +18,7 @@ var schemaMigrations = []migration{
 	{version: 1, name: "core schema", up: migrateCoreSchema},
 	{version: 2, name: "messages display_text column", up: migrateMessagesDisplayText},
 	{version: 3, name: "messages fts", up: migrateMessagesFTS},
+	{version: 4, name: "api keys", up: migrateAPIKeys},
 }
 
 func (d *DB) ensureSchema() error {
@@ -247,6 +248,27 @@ func migrateMessagesFTS(d *DB) error {
 	}
 
 	d.ftsEnabled = true
+	return nil
+}
+
+func migrateAPIKeys(d *DB) error {
+	if _, err := d.sql.Exec(`
+		CREATE TABLE IF NOT EXISTS api_keys (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			key_hash TEXT NOT NULL UNIQUE,
+			key_prefix TEXT NOT NULL,
+			scopes TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			last_used_at INTEGER,
+			expires_at INTEGER,
+			revoked_at INTEGER
+		);
+
+		CREATE INDEX IF NOT EXISTS idx_api_keys_hash ON api_keys(key_hash);
+	`); err != nil {
+		return fmt.Errorf("create api_keys table: %w", err)
+	}
 	return nil
 }
 

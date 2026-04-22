@@ -1,15 +1,14 @@
-package main
+package app
 
 import (
 	"context"
+	"fmt"
 	"mime"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/steipete/wacli/internal/app"
 	"github.com/steipete/wacli/internal/store"
 	"github.com/steipete/wacli/internal/wa"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
@@ -17,23 +16,75 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func sendFile(ctx context.Context, a interface {
-	WA() app.WAClient
-	DB() *store.DB
-}, to types.JID, filePath, filename, caption, mimeOverride string) (string, map[string]string, error) {
-	data, err := os.ReadFile(filePath)
+// SendResult is returned by SendText and SendFile; callers display the
+// message ID and timestamp, and ignore MediaMeta when sending text.
+type SendResult struct {
+	MessageID string
+	Chat      types.JID
+	Timestamp time.Time
+	MediaMeta map[string]string
+}
+
+// SendText delivers a plain-text message and persists the locally-visible
+// record in the store. Caller must have already ensured the app is authed
+// and connected (so send errors surface without a QR attempt).
+func (a *App) SendText(ctx context.Context, to types.JID, text string) (SendResult, error) {
+	if err := a.EnsureAuthed(); err != nil {
+		return SendResult{}, err
+	}
+	if err := a.Connect(ctx, false, nil); err != nil {
+		return SendResult{}, err
+	}
+
+	msgID, err := a.wa.SendText(ctx, to, text)
 	if err != nil {
-		return "", nil, err
+		return SendResult{}, err
+	}
+
+	now := time.Now().UTC()
+	chatName := a.wa.ResolveChatName(ctx, to, "")
+	kind := chatKind(to)
+	_ = a.db.UpsertChat(to.String(), kind, chatName, now)
+	_ = a.db.UpsertMessage(store.UpsertMessageParams{
+		ChatJID:    to.String(),
+		ChatName:   chatName,
+		MsgID:      string(msgID),
+		SenderJID:  "",
+		SenderName: "me",
+		Timestamp:  now,
+		FromMe:     true,
+		Text:       text,
+	})
+
+	return SendResult{
+		MessageID: string(msgID),
+		Chat:      to,
+		Timestamp: now,
+	}, nil
+}
+
+// SendFile uploads arbitrary bytes and delivers them as the matching
+// media type (image / video / audio / document). A filename is required —
+// callers should pass something stable like the original filename or a
+// meaningful default.
+func (a *App) SendFile(ctx context.Context, to types.JID, data []byte, filename, caption, mimeOverride string) (SendResult, error) {
+	if err := a.EnsureAuthed(); err != nil {
+		return SendResult{}, err
+	}
+	if err := a.Connect(ctx, false, nil); err != nil {
+		return SendResult{}, err
+	}
+	if len(data) == 0 {
+		return SendResult{}, fmt.Errorf("empty file")
 	}
 
 	name := strings.TrimSpace(filename)
 	if name == "" {
-		name = filepath.Base(filePath)
+		name = "file.bin"
 	}
 	mimeType := strings.TrimSpace(mimeOverride)
 	if mimeType == "" {
-		// Use filePath for MIME detection, not the display name override
-		mimeType = mime.TypeByExtension(strings.ToLower(filepath.Ext(filePath)))
+		mimeType = mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
 	}
 	if mimeType == "" {
 		sniff := data
@@ -57,9 +108,9 @@ func sendFile(ctx context.Context, a interface {
 		uploadType, _ = wa.MediaTypeFromString("audio")
 	}
 
-	up, err := a.WA().Upload(ctx, data, uploadType)
+	up, err := a.wa.Upload(ctx, data, uploadType)
 	if err != nil {
-		return "", nil, err
+		return SendResult{}, err
 	}
 
 	now := time.Now().UTC()
@@ -114,18 +165,17 @@ func sendFile(ctx context.Context, a interface {
 		}
 	}
 
-	id, err := a.WA().SendProtoMessage(ctx, to, msg)
+	id, err := a.wa.SendProtoMessage(ctx, to, msg)
 	if err != nil {
-		return "", nil, err
+		return SendResult{}, err
 	}
 
-	chatName := a.WA().ResolveChatName(ctx, to, "")
-	kind := chatKindFromJID(to)
-	_ = a.DB().UpsertChat(to.String(), kind, chatName, now)
-	_ = a.DB().UpsertMessage(store.UpsertMessageParams{
+	chatName := a.wa.ResolveChatName(ctx, to, "")
+	_ = a.db.UpsertChat(to.String(), chatKind(to), chatName, now)
+	_ = a.db.UpsertMessage(store.UpsertMessageParams{
 		ChatJID:       to.String(),
 		ChatName:      chatName,
-		MsgID:         id,
+		MsgID:         string(id),
 		SenderJID:     "",
 		SenderName:    "me",
 		Timestamp:     now,
@@ -142,22 +192,14 @@ func sendFile(ctx context.Context, a interface {
 		FileLength:    up.FileLength,
 	})
 
-	return id, map[string]string{
-		"name":      name,
-		"mime_type": mimeType,
-		"media":     mediaType,
+	return SendResult{
+		MessageID: string(id),
+		Chat:      to,
+		Timestamp: now,
+		MediaMeta: map[string]string{
+			"name":      name,
+			"mime_type": mimeType,
+			"media":     mediaType,
+		},
 	}, nil
-}
-
-func chatKindFromJID(j types.JID) string {
-	if j.Server == types.GroupServer {
-		return "group"
-	}
-	if j.IsBroadcastList() {
-		return "broadcast"
-	}
-	if j.Server == types.DefaultUserServer {
-		return "dm"
-	}
-	return "unknown"
 }
